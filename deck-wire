@@ -1,6 +1,6 @@
 #!/bin/bash
 # deck-wire: play Steam Deck games on this PC's screen over a USB cable.
-# https://github.com/snake7071/deck-wire
+# https://github.com/snake7071/deck-stream
 SRC=~/.local/share/deck-wire
 STATE=~/.local/state/deck-wire
 CONF=~/.config/deck-wire/config

@@ -41,8 +41,8 @@ sudo systemctl enable --now sshd
 **3. Компьютер.** На время настройки подключи оба устройства к одной домашней сети, воткни кабель и введи:
 
 ```
-git clone https://github.com/snake7071/deck-wire
-cd deck-wire
+git clone https://github.com/snake7071/deck-stream
+cd deck-stream
 ./install.sh
 deck-wire setup
 deck-wire auto on

@@ -41,8 +41,8 @@ Skip `passwd` if you already have a password. SSH stays on after this, so choose
 **3. The PC.** Connect both to the same home network for the setup, plug the cable in and run:
 
 ```
-git clone https://github.com/snake7071/deck-wire
-cd deck-wire
+git clone https://github.com/snake7071/deck-stream
+cd deck-stream
 ./install.sh
 deck-wire setup
 deck-wire auto on
