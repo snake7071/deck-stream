@@ -1,0 +1,14 @@
+[Unit]
+Description=deck-wire: Sunshine in Desktop Mode
+After=plasma-workspace.target xdg-desktop-portal.service
+PartOf=plasma-workspace.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=/bin/sleep 3
+ExecStart=/bin/bash %h/.local/share/deck-wire/deck-sunshine.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=plasma-workspace.target

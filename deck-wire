@@ -1,0 +1,238 @@
+#!/bin/bash
+# deck-wire: play Steam Deck games on this PC's screen over a USB cable.
+# https://github.com/snake7071/deck-wire
+SRC=~/.local/share/deck-wire
+STATE=~/.local/state/deck-wire
+CONF=~/.config/deck-wire/config
+KEY=~/.ssh/deck_wire
+MAC=02:de:c1:55:00:01        # address of the Deck's USB network card, set in gadget.sh
+DECK=10.55.0.2
+APP=Desktop RES=1280x800 FPS=60 KBPS=60000 CODEC=H.264 DECODER=hardware
+UI=${LC_ALL:-${LC_MESSAGES:-$LANG}}
+# shellcheck source=/dev/null
+[ -f "$CONF" ] && . "$CONF"
+mkdir -p "$STATE"
+
+t()    { case "$UI" in ru*) echo "$2" ;; *) echo "$1" ;; esac; }
+say()  { echo "$*"; [ -t 1 ] || notify-send -a deck-wire "deck-wire" "$*" 2>/dev/null; }
+die()  { say "$*"; exit 1; }
+port() { timeout 2 bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
+
+usage() {
+  t "deck-wire               play
+deck-wire setup [ip]    first-time setup (once, in a terminal)
+deck-wire status        what is connected
+deck-wire test          latency and speed of the cable
+deck-wire auto on|off   start the stream when the cable is plugged in
+deck-wire ssh ...       run a command on the Deck" \
+"deck-wire               играть
+deck-wire setup [ip]    первая настройка (один раз, в терминале)
+deck-wire status        что сейчас подключено
+deck-wire test          задержка и скорость кабеля
+deck-wire auto on|off   стрим сам при подключении кабеля
+deck-wire ssh ...       команда на деке"
+}
+
+if command -v moonlight >/dev/null; then MOON=(moonlight)
+elif command -v moonlight-qt >/dev/null; then MOON=(moonlight-qt)
+else MOON=(flatpak run com.moonlight_stream.Moonlight); fi
+streaming() { pgrep -f "[Mm]oonlight(-qt)? stream $DECK" >/dev/null; }
+
+iface() {
+  local f
+  for f in /sys/class/net/*/address; do
+    [ "$(cat "$f")" = "$MAC" ] && basename "$(dirname "$f")" && return
+  done
+  return 1
+}
+alive() { iface >/dev/null && ping -c1 -W1 "$DECK" >/dev/null 2>&1; }
+
+opts=(-i "$KEY" -o IdentitiesOnly=yes -o ConnectTimeout=5 -o HostKeyAlias=steamdeck-wire -o StrictHostKeyChecking=accept-new)
+addr() {   # the cable if it is up, otherwise the home network
+  local h
+  for h in "$DECK" "$(cat "$STATE/ip" 2>/dev/null)" steamdeck.local steamdeck; do
+    [ -n "$h" ] && port "$h" 22 && echo "$h" && return
+  done
+  return 1
+}
+dssh() {
+  local h
+  h=$(addr) || { t "Deck not found" "Дека не найдена" >&2; return 1; }
+  ssh "${opts[@]}" "deck@$h" "$@"
+}
+
+profile() {
+  nmcli -g NAME con show | grep -qx DeckWire && return
+  nmcli con add type ethernet con-name DeckWire ifname '*' mac "$MAC" \
+    ipv4.method manual ipv4.addresses 10.55.0.1/24 ipv4.never-default yes \
+    ipv6.method disabled connection.autoconnect-priority 100 >/dev/null
+}
+
+link() {   # wait for the network over the cable
+  local i
+  for i in $(seq 1 "${1:-10}"); do
+    alive && return 0
+    [ "$i" = 3 ] && iface >/dev/null && nmcli con up DeckWire >/dev/null 2>&1
+    sleep 1
+  done
+  return 1
+}
+
+why() {
+  if iface >/dev/null; then
+    t "The cable is seen, but the Deck does not answer on the network." \
+      "Кабель виден, но дека не отвечает по сети."
+  else
+    t "This PC does not see the Deck over USB. Check that the Deck is on, the cable carries data (not only charging) and USB Dual-Role Device is set to DRD in the Deck BIOS." \
+      "Компьютер не видит деку по USB. Проверь: дека включена, кабель передаёт данные (не только зарядку), в BIOS деки USB Dual-Role Device стоит в DRD."
+  fi
+}
+
+setup() {
+  local ip=$1 rc
+  [ -n "$ip" ] || ip=$(addr) || {
+    t "Deck not found with SSH on. On the Deck, in Desktop Mode, open Konsole and run:" \
+      "Дека с включённым SSH не найдена. На деке в режиме рабочего стола открой Konsole и введи:"
+    echo "  passwd"
+    echo "  sudo systemctl enable --now sshd"
+    read -rp "$(t "Then type the Deck's IP address (Settings > Internet): " "Затем введи IP-адрес деки (Настройки > Интернет): ")" ip
+  }
+  port "$ip" 22 || die "$(t "SSH does not answer at '$ip'." "SSH не отвечает по адресу '$ip'.")"
+  [ "$ip" = "$DECK" ] || echo "$ip" > "$STATE/ip"
+  profile || die "$(t "Could not create the NetworkManager profile DeckWire." "Не удалось создать профиль NetworkManager DeckWire.")"
+  mkdir -p ~/.ssh && chmod 700 ~/.ssh
+  [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C deck-wire -f "$KEY"
+
+  t "== 1/4 logging in to the Deck: password of the user deck" "== 1/4 вход на деку: пароль пользователя deck"
+  ssh -o BatchMode=yes "${opts[@]}" "deck@$ip" true 2>/dev/null ||
+    ssh "${opts[@]}" "deck@$ip" 'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys' < "$KEY.pub" ||
+    die "$(t "Login failed." "Не удалось войти.")"
+
+  t "== 2/4 installing on the Deck: the same password again (sudo)" "== 2/4 установка на деку: тот же пароль ещё раз (sudo)"
+  ssh "${opts[@]}" "deck@$ip" 'mkdir -p ~/.local/share/deck-wire' &&
+    scp -q "${opts[@]}" "$SRC"/{gadget.sh,install-on-deck.sh,deck-sunshine.sh,deck-wire-sunshine.service} \
+      "deck@$ip:.local/share/deck-wire/" || die "$(t "Copying failed." "Не скопировалось.")"
+  ssh -t "${opts[@]}" "deck@$ip" 'sudo bash ~/.local/share/deck-wire/install-on-deck.sh'; rc=$?
+  scp -q "${opts[@]}" "deck@$ip:.local/share/deck-wire/diag.txt" "$STATE/diag.txt"
+  [ $rc = 0 ] || die "$(t "Installation on the Deck failed." "Установка на деке не прошла.")"
+  ssh "${opts[@]}" "deck@$ip" 'install -Dm644 ~/.local/share/deck-wire/deck-wire-sunshine.service ~/.config/systemd/user/deck-wire-sunshine.service &&
+    systemctl --user daemon-reload && systemctl --user enable deck-wire-sunshine.service &&
+    if systemctl --user is-active -q plasma-workspace.target; then systemctl --user start deck-wire-sunshine.service; fi'
+
+  t "== 3/4 checking the cable" "== 3/4 проверяю кабель"
+  link 20 || die "$(why)"
+  t "The cable works." "Есть связь по кабелю."
+
+  t "== 4/4 pairing Moonlight with Sunshine" "== 4/4 связываю Moonlight и Sunshine"
+  for _ in $(seq 20); do port "$DECK" 47989 && break; sleep 1; done
+  if ! port "$DECK" 47989; then
+    t "Sunshine is not running. Switch the Deck to Desktop Mode, allow screen sharing if it asks, then run setup again." \
+      "Sunshine не запущен. Переключи деку в режим рабочего стола, разреши показ экрана, если спросит, и запусти setup ещё раз."
+    exit 1
+  fi
+  if ! QT_QPA_PLATFORM=offscreen timeout 20 "${MOON[@]}" list "$DECK" >/dev/null 2>&1; then
+    t "Open https://$DECK:47990 in a browser (the certificate warning is expected), create a login, and enter on the PIN page the code Moonlight shows now." \
+      "Открой в браузере https://$DECK:47990 (предупреждение о сертификате ожидаемо), создай логин и на странице PIN введи код, который сейчас покажет Moonlight."
+    "${MOON[@]}" pair "$DECK" >/dev/null 2>&1
+  fi
+  t "Done. Start the stream on every plug-in: deck-wire auto on" "Готово. Чтобы стрим открывался при подключении: deck-wire auto on"
+}
+
+status() {
+  local i
+  if i=$(iface); then echo "USB: $i, $(cat "/sys/class/net/$i/device/../speed" 2>/dev/null) Mbit/s"
+  else echo "USB: $(t "no Deck" "деки нет")"; fi
+  echo "$(t Network Сеть): $(link 1 && echo ok || t no нет)"
+  echo "Sunshine: $(port "$DECK" 47989 && echo ok || t "no answer" "не отвечает")"
+}
+
+test_link() {
+  link || die "$(why)"
+  status
+  t "Idle ping:" "Пинг без нагрузки:"
+  ping -q -i 0.01 -c 500 "$DECK" | tail -1
+  t "Speed and ping under full load (Deck to PC):" "Скорость и пинг под полной нагрузкой (дека -> ПК):"
+  (sleep 1; ping -q -i 0.01 -c 500 "$DECK" | tail -1) &
+  dssh 'timeout 8 cat /dev/zero' | speed
+  wait
+}
+speed() { local a b n; a=$(date +%s%N); n=$(wc -c); b=$(date +%s%N); echo "$((n * 8000 / (b - a))) Mbit/s"; }
+
+fill() {   # some Hyprland setups open every window floating: make the stream fullscreen once
+  local a f
+  [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] && command -v hyprctl >/dev/null && command -v jq >/dev/null || return
+  for _ in $(seq 100); do
+    read -r a f < <(hyprctl clients -j 2>/dev/null | jq -r '.[]|select((.class|test("oonlight")) and (.title|endswith(" - Moonlight")) and .mapped)|"\(.address) \(.fullscreen)"' | head -1)
+    if [ -n "$a" ]; then
+      [ "$f" = 2 ] && return
+      hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ mode = 'fullscreen', action = 'set', window = 'address:$a' }))" >/dev/null 2>&1
+    fi
+    sleep 0.15
+  done
+}
+
+play() {
+  link || die "$(why)"
+  port "$DECK" 47989 || die "$(t "The cable works, but Sunshine is not running on the Deck (it needs Desktop Mode)." "Кабель работает, но на деке не запущен Sunshine (нужен режим рабочего стола).")"
+  fill &
+  exec "${MOON[@]}" stream "$DECK" "$APP" --resolution "$RES" --fps "$FPS" --bitrate "$KBPS" \
+    --video-codec "$CODEC" --video-decoder "$DECODER" --no-vsync --no-frame-pacing --no-hdr \
+    --display-mode fullscreen --no-absolute-mouse --capture-system-keys fullscreen
+}
+
+to_desktop() {   # Sunshine captures only Desktop Mode: leave Gaming Mode, unless a game is running
+  case "$(dssh -o BatchMode=yes 'if pgrep -x kwin_wayland >/dev/null; then echo desktop
+      elif pgrep -f "[S]teamLaunch AppId=" >/dev/null; then echo game
+      elif pgrep gamescope >/dev/null; then steamosctl switch-to-desktop-mode >/dev/null 2>&1 && echo switched || echo fail
+      else echo boot; fi' 2>/dev/null)" in
+    switched) say "$(t "Switching the Deck to Desktop Mode, the stream will open in a moment." "Перевожу деку в режим рабочего стола, стрим сейчас откроется.")" ;;
+    game)     say "$(t "A game is running in Gaming Mode. Close it and switch the Deck to Desktop Mode, then the stream opens by itself." "На деке в игровом режиме запущена игра. Закрой её и переключи деку в рабочий стол, тогда стрим откроется сам.")" ;;
+    fail)     say "$(t "Could not switch the Deck. Turn on Desktop Mode yourself." "Не смог переключить деку. Включи на ней режим рабочего стола.")" ;;
+    boot)     wait=0 ;;   # still booting, ask again later
+  esac
+}
+
+watch_cable() {   # one stream per plug-in: closed by the user, it stays closed until the next one
+  local armed=1 miss=0 pid=; wait=0
+  while :; do
+    if alive; then
+      miss=0
+      if [ $armed = 1 ]; then
+        if streaming; then armed=0
+        elif port "$DECK" 47989; then
+          armed=0; wait=0
+          echo "Deck connected, starting the stream"
+          "$0" play & pid=$!
+        else
+          wait=$((wait + 1))
+          [ $wait = 6 ] && to_desktop
+          [ $wait = 60 ] && say "$(t "The Deck is connected, but Sunshine did not start on it." "Дека подключена, но Sunshine на ней так и не запустился.")"
+        fi
+      fi
+    else
+      # USB gone: at once; only the network is silent: three times in a row
+      if iface >/dev/null; then miss=$((miss + 1)); else miss=3; fi
+      wait=0
+      if [ $miss -ge 3 ] && [ $armed = 0 ]; then
+        echo "Deck disconnected"; armed=1
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null
+        pid=
+      fi
+    fi
+    sleep 1
+  done
+}
+
+auto() {
+  case "$1" in
+    on)  systemctl --user daemon-reload; systemctl --user enable --now deck-wire-watch.service ;;
+    off) systemctl --user disable --now deck-wire-watch.service ;;
+    *)   systemctl --user is-active deck-wire-watch.service ;;
+  esac
+}
+
+case "${1:-play}" in
+  play) play ;; setup) setup "$2" ;; test) test_link ;; status) status ;;
+  watch) watch_cable ;; auto) auto "$2" ;;
+  ssh) shift; dssh "$@" ;; *) usage ;;
+esac

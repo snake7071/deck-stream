@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Steam Deck over USB
+Name[ru]=Steam Deck по кабелю
+Exec=deck-wire
+Icon=moonlight
+Categories=Game;
