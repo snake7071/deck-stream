@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Steam Deck over Wi-Fi
+Name[ru]=Steam Deck по Wi-Fi
+Exec=deck-wire wifi
+Icon=moonlight
+Categories=Game;

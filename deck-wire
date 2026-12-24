@@ -1,5 +1,5 @@
 #!/bin/bash
-# deck-wire: play Steam Deck games on this PC's screen over a USB cable.
+# deck-wire: play Steam Deck games on this PC's screen over a USB cable or a direct Wi-Fi link.
 # https://github.com/snake7071/deck-stream
 SRC=~/.local/share/deck-wire
 STATE=~/.local/state/deck-wire
@@ -7,6 +7,8 @@ CONF=~/.config/deck-wire/config
 KEY=~/.ssh/deck_wire
 MAC=02:de:c1:55:00:01        # address of the Deck's USB network card, set in gadget.sh
 DECK=10.55.0.2
+HOTSPOT=deck-wire-hotspot    # NetworkManager profile for Wi-Fi mode, created on first use
+WIFI_CHANNEL= WIFI=
 APP=Desktop RES=1280x800 FPS=60 KBPS=60000 CODEC=H.264 DECODER=hardware
 UI=${LC_ALL:-${LC_MESSAGES:-$LANG}}
 # shellcheck source=/dev/null
@@ -20,15 +22,19 @@ port() { timeout 2 bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
 
 usage() {
   t "deck-wire               play
+deck-wire wifi          play without the cable: this PC becomes a Wi-Fi hotspot for the Deck
+deck-wire wifi off      turn the hotspot off
 deck-wire setup [ip]    first-time setup (once, in a terminal)
 deck-wire status        what is connected
-deck-wire test          latency and speed of the cable
+deck-wire test          latency and speed of the link
 deck-wire auto on|off   start the stream when the cable is plugged in
 deck-wire ssh ...       run a command on the Deck" \
 "deck-wire               играть
+deck-wire wifi          играть без кабеля: компьютер раздаёт деке свою точку Wi-Fi
+deck-wire wifi off      выключить точку
 deck-wire setup [ip]    первая настройка (один раз, в терминале)
 deck-wire status        что сейчас подключено
-deck-wire test          задержка и скорость кабеля
+deck-wire test          задержка и скорость связи
 deck-wire auto on|off   стрим сам при подключении кабеля
 deck-wire ssh ...       команда на деке"
 }
@@ -36,7 +42,7 @@ deck-wire ssh ...       команда на деке"
 if command -v moonlight >/dev/null; then MOON=(moonlight)
 elif command -v moonlight-qt >/dev/null; then MOON=(moonlight-qt)
 else MOON=(flatpak run com.moonlight_stream.Moonlight); fi
-streaming() { pgrep -f "[Mm]oonlight(-qt)? stream $DECK" >/dev/null; }
+streaming() { pgrep -f "[Mm]oonlight(-qt)? stream [0-9]" >/dev/null; }
 
 iface() {
   local f
@@ -48,9 +54,11 @@ iface() {
 alive() { iface >/dev/null && ping -c1 -W1 "$DECK" >/dev/null 2>&1; }
 
 opts=(-i "$KEY" -o IdentitiesOnly=yes -o ConnectTimeout=5 -o HostKeyAlias=steamdeck-wire -o StrictHostKeyChecking=accept-new)
-addr() {   # the cable if it is up, otherwise the home network
+addr() {   # the cable if it is up, then the hotspot, then the home network
   local h
-  for h in "$DECK" "$(cat "$STATE/ip" 2>/dev/null)" steamdeck.local steamdeck; do
+  port "$DECK" 22 && echo "$DECK" && return
+  wifi_deck && return
+  for h in "$(cat "$STATE/ip" 2>/dev/null)" steamdeck.local steamdeck; do
     [ -n "$h" ] && port "$h" 22 && echo "$h" && return
   done
   return 1
@@ -59,6 +67,21 @@ dssh() {
   local h
   h=$(addr) || { t "Deck not found" "Дека не найдена" >&2; return 1; }
   ssh "${opts[@]}" "deck@$h" "$@"
+}
+
+hotspot_if() { nmcli -g GENERAL.DEVICES con show "$HOTSPOT" 2>/dev/null; }   # empty when the hotspot is off
+wifi_deck() {   # the Deck's address on the hotspot: the client that accepts our key
+  local dev h
+  dev=$(hotspot_if); [ -n "$dev" ] || return 1
+  for h in $(ip -4 neigh show dev "$dev" | awk '!/FAILED|INCOMPLETE/ {print $1}'); do
+    port "$h" 22 && timeout 8 ssh -o BatchMode=yes "${opts[@]}" "deck@$h" true 2>/dev/null && echo "$h" && return
+  done
+  return 1
+}
+target() {   # the cable wins; without it, use the Deck on the hotspot if it is there
+  local h
+  iface >/dev/null && return
+  h=$(wifi_deck) && DECK=$h WIFI=1
 }
 
 profile() {
@@ -70,6 +93,7 @@ profile() {
 
 link() {   # wait for the network over the cable
   local i
+  [ -n "$WIFI" ] && { ping -c1 -W2 "$DECK" >/dev/null 2>&1; return; }
   for i in $(seq 1 "${1:-10}"); do
     alive && return 0
     [ "$i" = 3 ] && iface >/dev/null && nmcli con up DeckWire >/dev/null 2>&1
@@ -79,7 +103,9 @@ link() {   # wait for the network over the cable
 }
 
 why() {
-  if iface >/dev/null; then
+  if [ -n "$WIFI" ]; then
+    t "The Deck has left the hotspot." "Дека пропала из точки доступа."
+  elif iface >/dev/null; then
     t "The cable is seen, but the Deck does not answer on the network." \
       "Кабель виден, но дека не отвечает по сети."
   else
@@ -140,13 +166,16 @@ setup() {
 
 status() {
   local i
+  target
   if i=$(iface); then echo "USB: $i, $(cat "/sys/class/net/$i/device/../speed" 2>/dev/null) Mbit/s"
   else echo "USB: $(t "no Deck" "деки нет")"; fi
+  [ -n "$WIFI" ] && echo "Wi-Fi: $DECK"
   echo "$(t Network Сеть): $(link 1 && echo ok || t no нет)"
   echo "Sunshine: $(port "$DECK" 47989 && echo ok || t "no answer" "не отвечает")"
 }
 
 test_link() {
+  target
   link || die "$(why)"
   status
   t "Idle ping:" "Пинг без нагрузки:"
@@ -172,8 +201,9 @@ fill() {   # some Hyprland setups open every window floating: make the stream fu
 }
 
 play() {
+  [ -n "$WIFI" ] || target
   link || die "$(why)"
-  port "$DECK" 47989 || die "$(t "The cable works, but Sunshine is not running on the Deck (it needs Desktop Mode)." "Кабель работает, но на деке не запущен Sunshine (нужен режим рабочего стола).")"
+  port "$DECK" 47989 || die "$(t "The Deck is connected, but Sunshine is not running on the Deck (it needs Desktop Mode)." "Связь с декой есть, но на ней не запущен Sunshine (нужен режим рабочего стола).")"
   fill &
   exec "${MOON[@]}" stream "$DECK" "$APP" --resolution "$RES" --fps "$FPS" --bitrate "$KBPS" \
     --video-codec "$CODEC" --video-decoder "$DECODER" --no-vsync --no-frame-pacing --no-hdr \
@@ -190,6 +220,70 @@ to_desktop() {   # Sunshine captures only Desktop Mode: leave Gaming Mode, unles
     fail)     say "$(t "Could not switch the Deck. Turn on Desktop Mode yourself." "Не смог переключить деку. Включи на ней режим рабочего стола.")" ;;
     boot)     wait=0 ;;   # still booting, ask again later
   esac
+}
+
+hotspot_on() {
+  local dev pass ch
+  [ -n "$(hotspot_if)" ] && return
+  dev=$(nmcli -t -f DEVICE,TYPE dev | awk -F: '$2 == "wifi" {print $1; exit}')
+  [ -n "$dev" ] || die "$(t "This PC has no Wi-Fi card." "На этом компьютере нет Wi-Fi.")"
+  [ "$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')" = "$dev" ] &&
+    say "$(t "This PC gets its internet over Wi-Fi: it is gone while the hotspot is on. Use a cable or USB tethering from a phone to keep it." \
+            "Интернет на компьютере идёт через Wi-Fi и пропадёт, пока работает точка. Чтобы он остался, подключи кабель или телефон в режиме USB-модема.")"
+  if ! nmcli -g NAME con show | grep -qxF "$HOTSPOT"; then
+    pass=$(LC_ALL=C tr -dc a-hjkmnp-z2-9 < /dev/urandom | head -c 12)
+    nmcli con add type wifi con-name "$HOTSPOT" ifname "$dev" ssid deck-wire autoconnect no \
+      802-11-wireless.mode ap 802-11-wireless.band a 802-11-wireless.powersave 2 \
+      wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp wifi-sec.psk "$pass" \
+      ipv4.method shared ipv6.method disabled >/dev/null ||
+      die "$(t "Could not create the hotspot." "Не удалось создать точку доступа.")"
+    (umask 077; echo "$pass" > "$STATE/hotspot-password")
+    for ch in ${WIFI_CHANNEL:-149 36 44}; do   # which 5 GHz channels are allowed depends on the card and the country
+      nmcli con mod "$HOTSPOT" 802-11-wireless.channel "$ch"
+      nmcli con mod "$HOTSPOT" 802-11-wireless.channel-width 80mhz 2>/dev/null   # NetworkManager 1.50+
+      nmcli -w 20 con up "$HOTSPOT" >/dev/null 2>&1 && return
+    done
+  else
+    [ -n "$WIFI_CHANNEL" ] && nmcli con mod "$HOTSPOT" 802-11-wireless.channel "$WIFI_CHANNEL"
+    nmcli -w 20 con up "$HOTSPOT" >/dev/null 2>&1 && return
+  fi
+  die "$(t "The hotspot did not start. The card may not allow this 5 GHz channel: set WIFI_CHANNEL in $CONF." \
+           "Точка доступа не поднялась. Возможно, карта не разрешает этот канал 5 ГГц: задай WIFI_CHANNEL в $CONF.")"
+}
+
+wifi() {
+  local h
+  if [ "$1" = off ]; then
+    h=$(wifi_deck) && DECK=$h && dssh -o BatchMode=yes 'steamosctl set-wifi-power-management-state enabled' >/dev/null 2>&1
+    nmcli con down "$HOTSPOT" >/dev/null 2>&1
+    t "The hotspot is off." "Точка доступа выключена."
+    return
+  fi
+  [ -f "$KEY" ] || die "$(t "Run 'deck-wire setup' with the cable first." "Сначала один раз настрой по кабелю: deck-wire setup")"
+  iface >/dev/null && { t "The Deck is on the cable, using it." "Дека на кабеле, играем по нему."; play; }
+  hotspot_on
+  if ! h=$(wifi_deck); then
+    say "$(t "Waiting for the Deck. Connect it to this Wi-Fi network:" "Жду деку. Подключи её к этой сети Wi-Fi:") $(nmcli -g 802-11-wireless.ssid con show "$HOTSPOT")$(
+      [ -s "$STATE/hotspot-password" ] && echo ", $(t password пароль): $(cat "$STATE/hotspot-password")")"
+    for _ in $(seq 90); do h=$(wifi_deck) && break; sleep 1; done
+  fi
+  if [ -z "$h" ]; then
+    systemctl is-active -q ufw && t "The ufw firewall may be blocking the Deck. See 'Wi-Fi mode' in the README." \
+      "Возможно, деку блокирует файрвол ufw. Смотри раздел «Режим Wi-Fi» в README."
+    die "$(t "The Deck did not join the hotspot." "Дека не подключилась к точке доступа.")"
+  fi
+  DECK=$h WIFI=1
+  # with Wi-Fi power saving on, the ping to the Deck jumps up to 200 ms
+  dssh -o BatchMode=yes 'steamosctl set-wifi-power-management-state disabled' >/dev/null 2>&1 ||
+    say "$(t "Could not turn off Wi-Fi power saving on the Deck, expect stutter." "Не смог отключить энергосбережение Wi-Fi на деке, возможны рывки.")"
+  wait=0
+  until port "$DECK" 47989; do
+    wait=$((wait + 1))
+    [ $wait = 3 ] && to_desktop
+    [ $wait = 60 ] && die "$(t "The Deck is connected, but Sunshine did not start on it." "Дека подключена, но Sunshine на ней так и не запустился.")"
+    sleep 1
+  done
+  play
 }
 
 watch_cable() {   # one stream per plug-in: closed by the user, it stays closed until the next one
@@ -232,7 +326,7 @@ auto() {
 }
 
 case "${1:-play}" in
-  play) play ;; setup) setup "$2" ;; test) test_link ;; status) status ;;
+  play) play ;; wifi) wifi "$2" ;; setup) setup "$2" ;; test) test_link ;; status) status ;;
   watch) watch_cable ;; auto) auto "$2" ;;
   ssh) shift; dssh "$@" ;; *) usage ;;
 esac

@@ -6,7 +6,8 @@ BIN=~/.local/bin SHARE=~/.local/share/deck-wire UNITS=~/.config/systemd/user APP
 if [ "$1" = --remove ]; then
   systemctl --user disable --now deck-wire-watch.service 2>/dev/null
   nmcli con delete DeckWire 2>/dev/null
-  rm -f "$BIN/deck-wire" "$UNITS/deck-wire-watch.service" "$APPS/deck-wire.desktop" \
+  nmcli con delete deck-wire-hotspot 2>/dev/null
+  rm -f "$BIN/deck-wire" "$UNITS/deck-wire-watch.service" "$APPS"/deck-wire{,-wifi}.desktop ~/.local/state/deck-wire/hotspot-password \
     "$SHARE"/{gadget.sh,install-on-deck.sh,deck-sunshine.sh,deck-wire-sunshine.service}
   rmdir "$SHARE" 2>/dev/null
   systemctl --user daemon-reload
@@ -28,7 +29,8 @@ install -Dm755 deck-wire "$BIN/deck-wire"
 mkdir -p "$SHARE" && install -m644 deck/* "$SHARE/"
 install -Dm644 pc/deck-wire-watch.service "$UNITS/deck-wire-watch.service"
 install -Dm644 pc/deck-wire.desktop "$APPS/deck-wire.desktop"
-sed -i "s|^Exec=.*|Exec=$BIN/deck-wire|" "$APPS/deck-wire.desktop"
+install -Dm644 pc/deck-wire-wifi.desktop "$APPS/deck-wire-wifi.desktop"
+sed -i "s|^Exec=deck-wire|Exec=$BIN/deck-wire|" "$APPS"/deck-wire{,-wifi}.desktop
 systemctl --user daemon-reload
 
 echo "Installed. Next: plug the Deck in and run  deck-wire setup"

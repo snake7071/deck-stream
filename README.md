@@ -1,6 +1,6 @@
 # deck-wire
 
-Play Steam Deck games on your Linux PC's screen, with its mouse and keyboard, over a plain USB cable. No dock, no Ethernet adapter, no Wi-Fi lag. Plug the Deck in and the stream opens by itself.
+Play Steam Deck games on your Linux PC's screen, with its mouse and keyboard, over a plain USB cable. No dock, no Ethernet adapter. Plug the Deck in and the stream opens by itself. There is also a [Wi-Fi mode](#wi-fi-mode) for playing while the Deck charges.
 
 [По-русски](README.ru.md)
 
@@ -55,15 +55,37 @@ deck-wire auto on
 | Command | |
 |---|---|
 | `deck-wire` | play |
+| `deck-wire wifi` / `wifi off` | play over Wi-Fi while the Deck charges / turn the hotspot off |
 | `deck-wire auto on` / `off` | open the stream on every plug-in |
 | `deck-wire status` | what is connected |
-| `deck-wire test` | latency and speed of the cable |
+| `deck-wire test` | latency and speed of the link |
 | `deck-wire ssh ...` | run a command on the Deck |
 
 - `Ctrl+Alt+Shift+Q` closes the stream. It stays closed until you plug the Deck in again or run `deck-wire`.
 - `Ctrl+Alt+Shift+M` switches the mouse mode if aiming feels wrong.
 - Sunshine captures only Desktop Mode here. With `auto on`, a Deck in Gaming Mode is **switched to Desktop Mode when you plug it in**, unless a game is running. This also happens if you only wanted to charge it.
-- A USB-A port gives little power, so the battery may drain slowly while you play.
+- A USB-A port gives little power (2.5 W on the laptop we measured), so the battery drains while you play. The Wi-Fi mode solves this.
+
+## Wi-Fi mode
+
+`deck-wire wifi` turns the PC into a 5 GHz hotspot, finds the Deck on it and opens the stream. The Deck's port stays free for the charger. Run `deck-wire setup` with the cable once before this.
+
+1. Give the PC internet that does not use its Wi-Fi card: a network cable or USB tethering from a phone. Without it the stream works, but the PC and the Deck are offline.
+2. Run `deck-wire wifi` in a terminal. The first time it creates the network `deck-wire` and prints its password.
+3. Connect the Deck to that network. It remembers it, so later you only need step 2 or the launcher "Steam Deck over Wi-Fi".
+4. `deck-wire wifi off` gives the PC its normal Wi-Fi back.
+
+If the PC uses the **ufw** firewall, the Deck gets no address or internet until you allow it. Replace `wlan0` with your Wi-Fi card:
+
+```
+sudo ufw allow in on wlan0 to any port 67 proto udp
+sudo ufw allow in on wlan0 to any port 53
+sudo ufw route allow in on wlan0
+```
+
+These rules also apply when that card is on other networks, so remove them (`sudo ufw delete ...`) if you stop using the mode.
+
+Measured on the same Deck and laptop (Intel AX201), next to each other, 1280x800 at 60 fps: ping about 3 ms, 0% lost, 598 Mbit/s, but about 52 distinct frames per second on the screen instead of about 60 with the cable. The cable is still smoother. The mode turns off Wi-Fi power saving on the Deck, because with it the ping jumped up to 200 ms; `wifi off` turns it back on.
 
 ## Settings
 
@@ -76,6 +98,7 @@ KBPS=60000
 CODEC=H.264       # or HEVC, AV1, auto
 DECODER=hardware  # or software, auto
 APP=Desktop
+WIFI_CHANNEL=149  # Wi-Fi mode; tries 149, 36 and 44 if not set
 UI=en             # or ru
 ```
 
@@ -86,11 +109,13 @@ H.264 is the default because HEVC from the Deck gave a black screen on Intel Iri
 - **`status` shows no Deck on USB:** the cable may be for charging only, or DRD is off. On the Deck, `journalctl -u deck-wire` shows the reason.
 - **Sunshine does not answer:** the Deck must be in Desktop Mode. Look at `systemctl --user status deck-wire-sunshine` on the Deck.
 - **The stream does not open on plug-in:** `journalctl --user -u deck-wire-watch` on the PC.
+- **The picture is there, but the mouse and keyboard do nothing:** press `Ctrl+Alt+Shift+Z` once in the stream window, Moonlight has not captured them.
+- **A game's picture is frozen:** its window may be minimized on the Deck. Click its icon in the Deck's taskbar.
 - `setup` saves a report to `~/.local/state/deck-wire/diag.txt`. It contains local IP addresses, so look through it before posting it in an issue.
 
 ## What it changes
 
-- **On the PC:** files in your home folder, an SSH key `~/.ssh/deck_wire` and a NetworkManager profile `DeckWire` (10.55.0.1).
+- **On the PC:** files in your home folder, an SSH key `~/.ssh/deck_wire` and a NetworkManager profile `DeckWire` (10.55.0.1). The Wi-Fi mode adds a profile `deck-wire-hotspot` and keeps its password in `~/.local/state/deck-wire/hotspot-password`.
 - **On the Deck:** the system service `deck-wire` with `/etc/deck-wire/gadget.sh` (10.55.0.2), the user service `deck-wire-sunshine`, and that key in `authorized_keys`. The files are listed in `/etc/atomic-update.conf.d` so that SteamOS updates keep them.
 
 `./install.sh --remove` uninstalls the PC part and prints the commands for the Deck.
